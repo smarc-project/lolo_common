@@ -3,6 +3,7 @@
 # General
 import yaml
 import math
+import numpy as np
 
 # ROS
 import rclpy
@@ -449,14 +450,24 @@ class Ins2Odom(Node):
         odom.pose.covariance[12+2] = self.current_ins.position_covariance[6+2] #
 
         #Attitude
-        odom.pose.covariance[21 + 0] = self.current_ins.attitude_covariance[0] #rr
-        odom.pose.covariance[27 + 1] = self.current_ins.attitude_covariance[3+1] #pp
-        odom.pose.covariance[33 + 2] = self.current_ins.attitude_covariance[6+2] #yy
+        # The iXblue driver gives heading, roll, pitch variances in deg^2 at [0], [4], [8];
+        # odom wants roll, pitch, yaw in rad^2.
+        deg2_to_rad2 = math.radians(1.0) ** 2
+        odom.pose.covariance[21] = self.current_ins.attitude_covariance[4] * deg2_to_rad2 #rr
+        odom.pose.covariance[28] = self.current_ins.attitude_covariance[8] * deg2_to_rad2 #pp
+        odom.pose.covariance[35] = self.current_ins.attitude_covariance[0] * deg2_to_rad2 #yy
 
         # Speed
-        odom.pose.covariance[0] = self.current_ins.attitude_covariance[0] #xx
-        odom.pose.covariance[6+1] = self.current_ins.attitude_covariance[3+1] #yy
-        odom.pose.covariance[12+2] = self.current_ins.attitude_covariance[6+2] #zz
+        # The driver fills speed_vessel_frame_covariance from the east/north/up speed deviations,
+        # but the twist is in the vehicle frame, so rotate it into the vehicle frame.
+        # Those are true east/north/up, so this uses the INS heading without the meridian convergence correction.
+        true_yaw_enu = heading_to_yaw(self.current_ins.heading)
+        enu_from_vehicle = tf_transformations.euler_matrix(roll_rad, pitch_rad, true_yaw_enu)[:3, :3]
+        speed_covariance_enu = np.reshape(self.current_ins.speed_vessel_frame_covariance, (3, 3))
+        speed_covariance_vehicle = enu_from_vehicle.T @ speed_covariance_enu @ enu_from_vehicle
+        for row in range(3):
+            for col in range(3):
+                odom.twist.covariance[6*row + col] = speed_covariance_vehicle[row, col]
 
 
         # Publish messages.
