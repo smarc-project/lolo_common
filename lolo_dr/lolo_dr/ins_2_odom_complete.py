@@ -296,15 +296,18 @@ class Ins2Odom(Node):
 
         self.current_2_odom()
 
-    def compute_course(self, yaw_enu, vel_x, vel_y):
+    def compute_course(self, yaw_enu: float, vel_x: float, vel_y: float) -> float:
         """
-        Compute the course of Lolo using her current heading
-        and the velocity vector in the plane.
-
-        Returns course angle in NED.
+        Return Lolo's course in degrees, [0, 360) clockwise from north, from yaw_enu
+        (rad, ENU, counter-clockwise from east) and the vehicle-frame velocity vel_x, vel_y
+        (m/s, FLU). atan2(vel_y, vel_x) is the drift angle, positive to port.
+        Pass the true yaw for a course from true north. Below 5 cm/s the course is the heading.
         """
-        cross_track_yaw = math.atan2(vel_y, vel_x)
-        course_yaw = normalize_angle_rad(yaw_enu + cross_track_yaw)
+        # Below 5 cm/s the velocity is INS noise, so its direction means nothing.
+        if math.hypot(vel_x, vel_y) < 0.05:
+            return yaw_to_heading(yaw_enu)
+        drift_yaw = math.atan2(vel_y, vel_x)
+        course_yaw = normalize_angle_rad(yaw_enu + drift_yaw)
         return yaw_to_heading(course_yaw)
 
     def current_2_odom(self):
@@ -334,20 +337,28 @@ class Ins2Odom(Node):
 
         roll = self.current_ins.roll
         pitch = self.current_ins.pitch
-        heading = self.current_ins.heading
+        # The INS heading is clockwise from true north,
+        # which is what smarc/heading and smarc/course carry.
+        # The odom pose is in the UTM frame, whose y axis is grid north,
+        # so its yaw subtracts the meridian convergence.
+        true_heading = normalize_angle_deg(self.current_ins.heading)
+        grid_heading = true_heading
 
         # Convert Lat and Lon to UTM
         easting, northing = self.projection_transformer.transform(lon, lat)
         factors = self.projection_transformer.get_factors(lon, lat)
 
+        # With correct_meridian_convergence off, the odom yaw stays from true north,
+        # wrong by the convergence in the UTM frame.
         if self.correct_meridian_convergence:
             meridian_convergence = factors.meridian_convergence
-            heading = (heading - meridian_convergence) % 360
+            grid_heading = normalize_angle_deg(true_heading - meridian_convergence)
 
         # Convert thr INS roll, pitch, yaw to a quaternion
         roll_rad = math.radians(roll)
         pitch_rad = math.radians(pitch)
-        yaw_enu = heading_to_yaw(heading)
+        yaw_enu = heading_to_yaw(grid_heading)
+        true_yaw_enu = heading_to_yaw(true_heading)
 
         xyz_vehicle_frame_velocities = self.current_ins.speed_vessel_frame
 
@@ -358,12 +369,12 @@ class Ins2Odom(Node):
         geopoint.altitude = altitude
 
         # Heading and course for topics.
-        course = Float32()
-        course.data = self.compute_course(vel_x=xyz_vehicle_frame_velocities.x,
-                                          vel_y=xyz_vehicle_frame_velocities.y,
-                                          yaw_enu=yaw_enu)
-        heading_ned = Float32()
-        heading_ned.data = heading
+        course_msg = Float32()
+        course_msg.data = self.compute_course(vel_x=xyz_vehicle_frame_velocities.x,
+                                              vel_y=xyz_vehicle_frame_velocities.y,
+                                              yaw_enu=true_yaw_enu)
+        heading_msg = Float32()
+        heading_msg.data = true_heading
 
         # Velocity in the plane.
         speed = Float32()
@@ -461,7 +472,6 @@ class Ins2Odom(Node):
         # The driver fills speed_vessel_frame_covariance from the east/north/up speed deviations,
         # but the twist is in the vehicle frame, so rotate it into the vehicle frame.
         # Those are true east/north/up, so this uses the INS heading without the meridian convergence correction.
-        true_yaw_enu = heading_to_yaw(self.current_ins.heading)
         enu_from_vehicle = tf_transformations.euler_matrix(roll_rad, pitch_rad, true_yaw_enu)[:3, :3]
         speed_covariance_enu = np.reshape(self.current_ins.speed_vessel_frame_covariance, (3, 3))
         speed_covariance_vehicle = enu_from_vehicle.T @ speed_covariance_enu @ enu_from_vehicle
@@ -474,8 +484,8 @@ class Ins2Odom(Node):
 
         self.lat_lon_pub.publish(geopoint)
         self.speed_pub.publish(speed)
-        self.heading_pub.publish(heading_ned)
-        self.course_pub.publish(course)
+        self.heading_pub.publish(heading_msg)
+        self.course_pub.publish(course_msg)
         self.depth_pub.publish(depth)
         self.odom_pub.publish(odom)
 
