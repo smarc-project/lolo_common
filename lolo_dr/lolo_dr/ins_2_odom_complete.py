@@ -301,8 +301,11 @@ class Ins2Odom(Node):
         Return Lolo's course in degrees, [0, 360) clockwise from north, from yaw_enu
         (rad, ENU, counter-clockwise from east) and the vehicle-frame velocity vel_x, vel_y
         (m/s, FLU). atan2(vel_y, vel_x) is the drift angle, positive to port.
-        Pass the true yaw for a course from true north.
+        Pass the true yaw for a course from true north. Below 5 cm/s the course is the heading.
         """
+        # Below 5 cm/s the velocity is INS noise, so its direction means nothing.
+        if math.hypot(vel_x, vel_y) < 0.05:
+            return yaw_to_heading(yaw_enu)
         drift_yaw = math.atan2(vel_y, vel_x)
         course_yaw = normalize_angle_rad(yaw_enu + drift_yaw)
         return yaw_to_heading(course_yaw)
